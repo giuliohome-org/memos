@@ -1,16 +1,17 @@
 import { timestampDate } from "@bufbuild/protobuf/wkt";
-import copy from "copy-to-clipboard";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlusIcon, TrashIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "react-hot-toast";
 import ConfirmDialog from "@/components/ConfirmDialog";
+import CreateAccessTokenDialog from "@/components/CreateAccessTokenDialog";
 import { Button } from "@/components/ui/button";
 import { userServiceClient } from "@/connect";
 import useCurrentUser from "@/hooks/useCurrentUser";
 import { useDialog } from "@/hooks/useDialog";
-import { CreatePersonalAccessTokenResponse, PersonalAccessToken } from "@/types/proto/api/v1/user_service_pb";
+import { userKeys } from "@/hooks/useUserQueries";
+import { PersonalAccessToken } from "@/types/proto/api/v1/user_service_pb";
 import { useTranslate } from "@/utils/i18n";
-import CreateAccessTokenDialog from "../CreateAccessTokenDialog";
 import SettingTable from "./SettingTable";
 
 const listAccessTokens = async (parent: string) => {
@@ -24,45 +25,27 @@ const listAccessTokens = async (parent: string) => {
 
 const AccessTokenSection = () => {
   const t = useTranslate();
-  const currentUser = useCurrentUser();
-  const [personalAccessTokens, setPersonalAccessTokens] = useState<PersonalAccessToken[]>([]);
+  const parent = useCurrentUser()?.name ?? "";
+  const queryClient = useQueryClient();
+  const queryKey = [...userKeys.detail(parent), "personalAccessTokens"];
+  const {
+    data: personalAccessTokens = [],
+    refetch,
+    isError,
+    isPending,
+  } = useQuery({
+    queryKey,
+    queryFn: () => listAccessTokens(parent),
+    enabled: !!parent,
+  });
   const createTokenDialog = useDialog();
   const [deleteTarget, setDeleteTarget] = useState<PersonalAccessToken | undefined>(undefined);
-
-  useEffect(() => {
-    listAccessTokens(currentUser?.name ?? "").then((tokens) => {
-      setPersonalAccessTokens(tokens);
-    });
-  }, []);
-
-  const handleCreateAccessTokenDialogConfirm = async (response: CreatePersonalAccessTokenResponse) => {
-    const tokens = await listAccessTokens(currentUser?.name ?? "");
-    setPersonalAccessTokens(tokens);
-    // Copy the token to clipboard - this is the only time it will be shown
-    if (response.token) {
-      copy(response.token);
-      toast.success(t("setting.access-token-section.access-token-copied-to-clipboard"));
-    }
-    toast.success(
-      t("setting.access-token-section.create-dialog.access-token-created", {
-        description: response.personalAccessToken?.description ?? "",
-      }),
-    );
-  };
-
-  const handleCreateToken = () => {
-    createTokenDialog.open();
-  };
-
-  const handleDeleteAccessToken = async (token: PersonalAccessToken) => {
-    setDeleteTarget(token);
-  };
 
   const confirmDeleteAccessToken = async () => {
     if (!deleteTarget) return;
     const { name: tokenName, description } = deleteTarget;
     await userServiceClient.deletePersonalAccessToken({ name: tokenName });
-    setPersonalAccessTokens((prev) => prev.filter((token) => token.name !== tokenName));
+    queryClient.setQueryData<PersonalAccessToken[]>(queryKey, (prev) => prev?.filter((token) => token.name !== tokenName));
     setDeleteTarget(undefined);
     toast.success(t("setting.access-token-section.access-token-deleted", { description }));
   };
@@ -74,12 +57,20 @@ const AccessTokenSection = () => {
           <h4 className="text-sm font-medium text-muted-foreground">{t("setting.access-token-section.title")}</h4>
           <p className="text-xs text-muted-foreground">{t("setting.access-token-section.description")}</p>
         </div>
-        <Button onClick={handleCreateToken} size="sm">
+        <Button onClick={createTokenDialog.open} size="sm" disabled={isPending}>
           <PlusIcon className="w-4 h-4 mr-1.5" />
           {t("common.create")}
         </Button>
       </div>
 
+      {isError && (
+        <div className="flex items-center justify-between gap-2 text-sm" role="alert">
+          {t("setting.access-token-section.load-failed")}
+          <Button size="sm" variant="outline" onClick={() => refetch()}>
+            {t("setting.access-token-section.retry")}
+          </Button>
+        </div>
+      )}
       <SettingTable
         columns={[
           {
@@ -104,23 +95,18 @@ const AccessTokenSection = () => {
             header: "",
             className: "text-right",
             render: (_, token: PersonalAccessToken) => (
-              <Button variant="ghost" size="sm" onClick={() => handleDeleteAccessToken(token)}>
+              <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(token)} aria-label={t("common.delete")}>
                 <TrashIcon className="text-destructive w-4 h-auto" />
               </Button>
             ),
           },
         ]}
         data={personalAccessTokens}
-        emptyMessage="No access tokens found"
+        emptyMessage={isError || isPending ? "" : t("setting.access-token-section.empty")}
         getRowKey={(token) => token.name}
       />
 
-      {/* Create Access Token Dialog */}
-      <CreateAccessTokenDialog
-        open={createTokenDialog.isOpen}
-        onOpenChange={createTokenDialog.setOpen}
-        onSuccess={handleCreateAccessTokenDialogConfirm}
-      />
+      {createTokenDialog.isOpen && <CreateAccessTokenDialog key={parent} onClose={createTokenDialog.close} onSuccess={() => refetch()} />}
       <ConfirmDialog
         open={!!deleteTarget}
         onOpenChange={(open) => !open && setDeleteTarget(undefined)}
